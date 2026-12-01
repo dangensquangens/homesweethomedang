@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#faf7f2">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <meta name="description" content="My Little Home помогает спланировать переезд, распределить покупки и сверить план с фактическими расходами.">
+    <title>My Little Home · Бюджет переезда</title>
+    <link rel="icon" href="./assets/home.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="./assets/icon-192.png">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./src/planner.css">
+    <link rel="stylesheet" href="./src/analytics.css">
+    <link rel="stylesheet" href="./src/settings.css">
+    <script type="module" src="./src/app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#workspace">К содержанию</a>
+    <div id="shell" class="shell" aria-busy="true">
+      <div class="initial-load" role="status"><span class="brand-mark" aria-hidden="true">⌂</span><strong>My Little Home</strong><small>Открываем бюджет…</small></div>
+    </div>
+    <dialog id="modal" class="modal" aria-labelledby="modal-title"></dialog>
+    <dialog id="confirm" class="modal confirm" aria-labelledby="confirm-title"></dialog>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <noscript><p class="noscript">Включите JavaScript, чтобы открыть бюджет. Все расчёты выполняются в браузере.</p></noscript>
+  </body>
+</html>
