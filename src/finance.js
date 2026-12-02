@@ -1,5 +1,7 @@
 /** Financial calculations for the planner, dashboards and workbook. */
 
+import { budgetGroup, consumerItems, purchaseSchedule } from './consumption.js';
+
 const DAY = 86_400_000;
 const UNIT_SCALE = 1_000_000n;
 const QUARTER = 3;
@@ -99,6 +101,7 @@ function makePeriods(settings) {
 }
 
 function schedulePrice(item, override, settings, tariff, date, base, renewal = false) {
+  if (item.basketSpec) return item.fullPrice === null ? null : moneyRound(item.fullPrice * item.share / 100);
   if (item.role === 'rent') return rubles(cents(settings.rent) + cents(settings.utilities));
   if (item.role === 'deposit') return settings.deposit;
   if (item.role === 'commission') return settings.commission;
@@ -109,6 +112,7 @@ function schedulePrice(item, override, settings, tariff, date, base, renewal = f
 }
 
 function defaultSchedule(row, base, periods) {
+  if (row.basketSpec) return purchaseSchedule(row, periods);
   const [first, second, third] = row.quantities?.[base] ?? [];
   const profile = [first ?? 0, second ?? 0, third ?? 0];
   const housing = row.role === 'rent';
@@ -198,7 +202,7 @@ function buildRow(item, override, settings, periods, tariff, base, user) {
   const housing = item.role === 'rent';
   const specialPrice = item.role === 'deposit' ? settings.deposit : item.role === 'commission' ? settings.commission : null;
   const defaultEnabled = housing || specialPrice > 0 || (item.type !== 'conditional' && item.status !== 'owned' && quantityProfile.some((qty) => qty > 0));
-  const enabled = override.enabled ?? defaultEnabled;
+  const enabled = override.enabled ?? (item.basketSpec ? item.annual > 0 : !item.optIn && defaultEnabled);
   const owned = override.owned ?? (item.status === 'owned');
   const row = { ...item, ...override, id: item.id, role: item.role, enabled, owned, user };
   const defaultSlots = defaultSchedule(row, base, periods);
@@ -281,6 +285,18 @@ function scheduleIncomes(settings, periods, customIncomes) {
 
 function monthlyRunRate(row, settings, periods, tariff, base) {
   if (!row.enabled || row.owned || !recurring(row)) return 0n;
+  if (row.basketSpec) {
+    if (!row.schedule && (!row.periodicity || row.periodicity === 'research')) {
+      return divide(cost(cents(row.price), units(row.demand)), 12);
+    }
+    const cadence = PERIODS[row.periodicity];
+    if (cadence) {
+      const seeds = row.schedule ?? row.configuredSchedule.slice(0, 1);
+      const amount = seeds.reduce((sum, slot) => sum + units(slot.quantity), 0n);
+      return divide(cost(cents(row.price), amount), cadence);
+    }
+    return row.periodicity === 'once' ? 0n : divide(row.planCents, periods.length);
+  }
   if (row.role === 'rent') return cents(settings.rent) + cents(settings.utilities);
   if (row.role === 'transit' && !row.schedule && !row.periodicity) {
     const renewal = schedulePrice(row, row, settings, tariff, settings.startDate, base, true);
@@ -297,6 +313,10 @@ function monthlyRunRate(row, settings, periods, tariff, base) {
     return divide(cost(currentPrice, units(profile[1]) + units(profile[2])), 2);
   }
   return divide(cost(currentPrice, profile.reduce((sum, qty) => sum + units(qty), 0n)), QUARTER);
+}
+
+function enabledAnnual(row) {
+  return row.enabled && !row.owned && recurring(row) ? cost(cents(row.price), units(row.demand)) : 0n;
 }
 
 function publicOccurrence(slot, remaining) {
@@ -361,7 +381,7 @@ export function calculate(data, scenario) {
   const categoryTotals = new Map(categories.map((c) => [c.id, { plan: 0n, actual: 0n, remaining: 0n }]));
   const overrides = scenario.overrides ?? {};
   const modelRows = [
-    ...data.items.map((item) => buildRow(item, overrides[item.id] ?? {}, settings, periods, tariff, base, false)),
+    ...consumerItems(data, scenario).map((item) => buildRow(item, overrides[item.id] ?? {}, settings, periods, tariff, base, false)),
     ...(scenario.customItems ?? []).map((item) => buildRow(item, overrides[item.id] ?? {}, settings, periods, tariff, base, true)),
   ];
   const byId = new Map(modelRows.map((row) => [row.id, row]));
@@ -460,15 +480,20 @@ export function calculate(data, scenario) {
     row.hasPriceOverride = Object.hasOwn(overrides[row.id] ?? {}, 'price');
     const monthly = monthlyRunRate(row, settings, periods, tariff, base);
     monthlyRegular += monthly;
-    if ((row.status === 'required' || row.categoryId === 'groceries') && row.categoryId !== 'eating') minimumIncome += monthly;
-    if (row.categoryId === 'eating' && row.enabled && !row.owned) {
+    if (scenario.profile) {
+      if (row.status === 'required') minimumIncome += monthly;
+    } else if ((row.status === 'required' || row.categoryId === 'groceries') && row.categoryId !== 'eating') minimumIncome += monthly;
+    if (!scenario.profile && row.categoryId === 'eating' && row.enabled && !row.owned) {
       const normalMeals = row.schedule || row.user ? divide(plannedUnits, periods.length)
         : divide((row.quantities?.[base] ?? []).reduce((sum, q) => sum + units(q), 0n), QUARTER);
       minimumIncome += cost(cents(base === 'a' ? 130 : 170), normalMeals);
     }
     const { slots, allocation, allocationById, allocationCursor, actualCents, actualUnits, planCents, hasPriceOverride, ...sourceRow } = row;
     rows.push({
-      ...sourceRow, quantity: quantity(totalUnits), plannedQuantity: quantity(plannedUnits), planned: rubles(gross),
+      ...sourceRow, monthlyEquivalent: rubles(monthly),
+      annualEquivalent: row.basketSpec && !row.schedule && (!row.periodicity || row.periodicity === 'research')
+        ? rubles(enabledAnnual(row)) : rubles(monthly * 12n),
+      quantity: quantity(totalUnits), plannedQuantity: quantity(plannedUnits), planned: rubles(gross),
       actualQuantity: quantity(actualUnits), actual: rubles(actualCents), remaining: rubles(outstanding),
       forecast: rubles(actualCents + outstanding), delta: rubles(delta),
       comparablePlan: rubles(comparable), occurrences: resultSlots, complete: plannedUnits > 0n && completedUnits >= plannedUnits,
@@ -511,8 +536,18 @@ export function calculate(data, scenario) {
   const targetIncome = (rate) => rubles(monthlyRegular * 100n / BigInt(100 - rate) + (monthlyRegular * 100n % BigInt(100 - rate) > 0n ? 1n : 0n));
   const savingRate = Math.max(0, Math.min(100, finite(settings.savingRate)));
   const incomeGoal = savingRate < 100 ? moneyRound(rubles(monthlyRegular) / (1 - savingRate / 100)) : null;
+  const groups = {};
+  for (const group of ['consumer','mandatory','housing','setup','deposit']) {
+    const members = rows.filter(r => budgetGroup(r) === group);
+    const annual = members.reduce((sum, r) => sum + cents(r.annualEquivalent), 0n);
+    const missing = members.filter(r => r.enabled && !r.owned && r.priceMissing).length;
+    groups[group] = { missing, annual: missing ? null : rubles(annual), monthly: missing ? null : rubles(divide(annual, 12)),
+      cash: rubles(members.reduce((sum, r) => sum + cents(r.planned), 0n)) };
+  }
+  groups.savings = { monthly: settings.income === null ? null : moneyRound(settings.income * savingRate / 100) };
+  groups.savings.annual = groups.savings.monthly === null ? null : moneyRound(groups.savings.monthly * 12);
   return {
-    scenario, settings, categories, rows, occurrences, actuals, incomes: incomeData.incomes, months,
+    groups, scenario, settings, categories, rows, occurrences, actuals, incomes: incomeData.incomes, months,
     totals: {
       plan: rubles(plan), withoutRent: rubles(plan - rent), setup: rubles(sumField('setupCents')),
       regular: rubles(sumField('regularCents')), monthlyRegular: rubles(monthlyRegular), firstMonth: rubles(periods[0].planCents),

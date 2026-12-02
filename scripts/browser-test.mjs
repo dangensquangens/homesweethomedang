@@ -70,6 +70,7 @@ class DevTools {
 }
 
 await mkdir(output,{recursive:true});
+const downloads=await mkdtemp(join(output,'download-'));
 const profile=await mkdtemp(join(tmpdir(),'my-little-home-chrome-'));
 const browser=spawn(program,['--headless=new','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-gpu','about:blank'],{stdio:['ignore','ignore','pipe'],windowsHide:true});
 let browserLog='';
@@ -89,13 +90,14 @@ async function planEquals(value) {
 
 async function testFile(){
   const file=await eventually(async()=>{
-    const files=await readdir(output);
+    const files=await readdir(downloads);
     return files.find(name=>name.startsWith('my-little-home-') && name.endsWith('.xlsx'));
   },'Browser workbook download',30000);
-  const bytes=await readFile(join(output,file));
+  const bytes=await readFile(join(downloads,file));
   assert.equal(bytes.readUInt32LE(0),0x04034b50);
   for(let i=1;i<=7;i++) assert.ok(bytes.includes(Buffer.from(`xl/charts/chart${i}.xml`)),`Native chart ${i} is present`);
   assert.ok(bytes.includes(Buffer.from('xl/tables/table1.xml')));
+  await writeFile(join(output,file),bytes);
   return file;
 }
 
@@ -109,7 +111,7 @@ try {
   const targets=await (await fetch(`http://${wsRoot}/json/list`)).json();
   cdp=new DevTools(targets.find(target=>target.type==='page').webSocketDebuggerUrl);
   browserCdp=new DevTools(`ws://${wsRoot}${portInfo[1]}`);
-  await browserCdp.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:output});
+  await browserCdp.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloads});
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
   await cdp.send('Network.enable');
@@ -117,6 +119,27 @@ try {
   await cdp.viewport(1440,900);
   const site=`http://127.0.0.1:${server.address().port}/homesweethomedang/`;
   await cdp.send('Page.navigate',{url:site});
+  await cdp.expect('[data-home-profile]');
+  assert.equal(await cdp.evaluate("document.querySelector('[data-home-profile]').value"),'everyday');
+  await cdp.route('markets');
+  await cdp.expect('[data-scope]');
+  await cdp.click('[data-all]');
+  await eventually(()=>cdp.evaluate("location.hash.includes('area=all')"),'Show address-independent prices');
+  await cdp.click('[data-profile="economy"]');
+  await cdp.expect('[data-home-profile]');
+  assert.equal(await cdp.evaluate("document.querySelector('[data-home-profile]').value"),'economy');
+  await cdp.route('budget');
+  await cdp.expect('[data-pl-search]');
+  await cdp.set('[data-pl-search]','Шампунь');
+  await cdp.expect('[data-product] [data-pl-action="edit"]');
+  await cdp.click('[data-product] [data-pl-action="edit"]');
+  await cdp.expect('[name=annual]');
+  await cdp.set('[name=annual]','6');
+  await cdp.click('[data-pl-editor] button[type=submit]');
+  await eventually(()=>cdp.evaluate('!document.querySelector("#modal").open'),'Edited annual demand');
+  await cdp.route('home');
+  await cdp.expect('[data-home-scenario="a"]');
+  await cdp.click('[data-home-scenario="a"]');
   await planEquals(326388.50);
   await eventually(()=>cdp.evaluate('document.querySelector(".hero-image")?.naturalWidth>0'),'Interior image');
   await layout('desktop home');
@@ -224,6 +247,9 @@ try {
   const file=await testFile();
   await cdp.screenshot('mobile-export-light');
 
+  // A hard reload earlier in this test deliberately bypasses the worker for that document.
+  await cdp.send('Page.reload',{ignoreCache:false});
+  await cdp.expect('[data-build-xlsx]');
   await eventually(()=>cdp.evaluate('Boolean(navigator.serviceWorker.controller)'),'Service Worker controls the production site');
   await cdp.send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
   await cdp.route('home');
