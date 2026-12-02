@@ -184,7 +184,7 @@ function referenceSheet(model, records, data, o) {
       const flags = `IFERROR(AND(INDEX(BuyPlan[Включено],MATCH(G${n},BuyPlan[ID позиции],0))=1,INDEX(BuyPlan[Уже имеется],MATCH(G${n},BuyPlan[ID позиции],0))<>1,OR(INDEX(BuyPlan[Вид],MATCH(G${n},BuyPlan[ID позиции],0))="Постоянные",INDEX(BuyPlan[Вид],MATCH(G${n},BuyPlan[ID позиции],0))="Переменные")),FALSE)`;
       const specialTransit = item.role === 'transit' && !item.schedule && !item.periodicity && data.transportTariff && !Object.hasOwn(model.scenario.overrides?.[item.id] ?? {}, 'price');
       const cleaning = item.name === 'Поддерживающий клининг';
-      const average = initialQty.slice(cleaning ? 1 : 0).reduce((a, b) => a + b, 0) / (cleaning ? 2 : 3);
+      const average = item.basketSpec ? item.demand / 12 : initialQty.slice(cleaning ? 1 : 0).reduce((a, b) => a + b, 0) / (cleaning ? 2 : 3);
       const currentQty = plan('Количество', ['Включено',1], ['Уже имеется',0], active, key);
       let rate = `${price}*MAX(0,${average}+(${currentQty}-${item.plannedQuantity ?? 0})/${set('months')})`;
       let monthlyCache = (item.price ?? 0) * average;
@@ -198,6 +198,14 @@ function referenceSheet(model, records, data, o) {
         rate = `(${recurringActual})/${set('months')}`;
         monthlyCache = item.planned / model.settings.months;
       }
+      if (item.basketSpec && (item.schedule || (item.periodicity && item.periodicity !== 'research'))) {
+        const cadence = {monthly:1, quarterly:3, yearly:12}[item.periodicity];
+        if (cadence) {
+          const seeds = item.schedule ?? item.configuredSchedule.slice(0, 1);
+          rate = `${price}*${seeds.reduce((sum, slot) => sum + slot.quantity, 0) / cadence}`;
+        } else if (item.periodicity === 'once') rate = '0';
+        monthlyCache = item.monthlyEquivalent;
+      }
       const liveRegular = item.enabled && !item.owned && ['fixed','variable'].includes(item.type) && !['deposit','refundable','commission'].includes(item.role);
       if (!liveRegular) monthlyCache = 0;
       if (['deposit','refundable','commission'].includes(item.role)) rate = '0';
@@ -210,8 +218,8 @@ function referenceSheet(model, records, data, o) {
       const foodOut = model.categories.find((entry) => entry.id === 'eating')?.name;
       const foodHome = model.categories.find((entry) => entry.id === 'groceries')?.name;
       const mealsPrice = base === 'a' ? 130 : 170;
-      const minimumExpr = `IF(${category}="${foodOut}",IF(${flags},ROUND(${mealQty}*${mealsPrice},2),0),IF(OR(${category}="${foodHome}",${status}="Обязательная"),K${n},0))`;
-      const minimumCache = item.categoryId === 'eating' ? (liveRegular ? Math.round(mealCache * mealsPrice * 100) / 100 : 0) :
+      const minimumExpr = model.scenario.profile ? `IF(${status}="Обязательная",K${n},0)` : `IF(${category}="${foodOut}",IF(${flags},ROUND(${mealQty}*${mealsPrice},2),0),IF(OR(${category}="${foodHome}",${status}="Обязательная"),K${n},0))`;
+      const minimumCache = model.scenario.profile ? (item.status === 'required' ? monthlyCache : 0) : item.categoryId === 'eating' ? (liveRegular ? Math.round(mealCache * mealsPrice * 100) / 100 : 0) :
         (item.categoryId === 'groceries' || item.status === 'required') ? monthlyCache : 0;
       detail = [item.id, item.name, count(`IF(${slotQty}>0,1,0)`, Number(selected)), count(`IF(AND(I${n}=1,${boughtQty}>=${slotQty}),1,0)`, Number(selected && item.complete)),
         formula(monthlyExpr, monthlyCache), formula(minimumExpr, minimumCache)];
@@ -327,7 +335,7 @@ function sourceSheet(data, model, records, o) {
   const sheet = top(NAMES.source, 'Проверенные источники и исходные цены исследования. Пустая цена означает, что требуется уточнение.',
     headers, list, { table: 'PriceSources', widths });
   if (o.mode === 'full' || o.disabled) {
-    const raw = o.mode === 'full' ? data.items : model.rows.filter((item) => item.enabled || relevantIds.has(item.id));
+    const raw = o.mode === 'full' ? (model.scenario.profile ? model.rows : data.items) : model.rows.filter((item) => item.enabled || relevantIds.has(item.id));
     const details = ['ID позиции', 'Наименование', 'Категория', 'Подкатегория', 'Статус', 'Цена А', 'Цена Б', 'Источники', 'Карточка товара',
       'М1 А', 'М2 А', 'М3 А', 'М1 Б', 'М2 Б', 'М3 Б', 'Комментарий'];
     const names = new Map(model.categories.map((cat) => [cat.id, cat.name]));

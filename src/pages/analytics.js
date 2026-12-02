@@ -430,7 +430,8 @@ function comparisonPage(ctx) {
   const scenarioLabels = models.map((model) => model.scenario.name);
   const personal = Object.values(ctx.state.scenarios).filter((sc) => !['a', 'b'].includes(sc.id));
   return {
-    html: `${sectionHeader({ title: 'Сравнение сценариев', description: 'Сопоставьте исходные сценарии со своим планом. Цены для сценариев А и Б взяты из исследования.' })}
+    html: `${sectionHeader({ title: 'Сравнение сценариев', description: 'Сопоставьте исходные сценарии со своим планом. А и Б сохранены из исследования переезда.' })}
+      <p><a href="#/markets">Пять сценариев потребления и сравнение цен в Москве</a></p>
       <div class="ml-comparison-top">
         ${scenarioChart(models)}
         <article class="card ml-compare-controls"><h2>Свой сценарий</h2>

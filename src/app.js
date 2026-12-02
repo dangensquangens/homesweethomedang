@@ -1,5 +1,7 @@
+import {attachConsumption} from './consumption.js';
 import {calculate} from './finance.js';
 import {createStore} from './state.js';
+import {renderMarkets} from './pages/markets.js';
 import {renderHome} from './pages/home.js';
 import {renderPlanner} from './pages/planner.js';
 import {renderAnalytics} from './pages/analytics.js';
@@ -8,6 +10,7 @@ import {renderSettings} from './pages/settings.js';
 import {emptyState, escapeHTML as esc, icon} from './ui.js';
 
 const pages={
+  markets:{title:'Корзина и цены',icon:'catalog',view:renderMarkets},
   home:{title:'Главная',icon:'home',view:renderHome},
   budget:{title:'Конструктор бюджета',icon:'budget',view:renderPlanner},
   shopping:{title:'Покупки',icon:'bag',view:renderPlanner},
@@ -23,7 +26,7 @@ const pages={
 };
 const mobile=['home','shopping','calendar','analytics'];
 const primary=['home','budget','shopping','catalog','calendar','regular','actual'];
-const secondary=['analytics','compare','cushion','export','settings'];
+const secondary=['markets','analytics','compare','cushion','export','settings'];
 const shell=document.querySelector('#shell');
 const modal=document.querySelector('#modal');
 const confirmBox=document.querySelector('#confirm');
@@ -147,10 +150,12 @@ function freezeData(value) {
 }
 
 async function init() {
-  const locationOfData=new URL('./data/research.json',import.meta.url);
-  const response=await fetch(locationOfData);
-  if(!response.ok) throw new Error('Research is unavailable');
-  const data=freezeData(await response.json());
+  const datasets = await Promise.all(['research','consumption','offers','behavior'].map(async name => {
+    const response = await fetch(new URL('./data/' + name + '.json', import.meta.url));
+    if (!response.ok) throw new Error('Не удалось загрузить ' + name);
+    return response.json();
+  }));
+  const data = freezeData(attachConsumption(...datasets));
   if(!Array.isArray(data.items)||!data.items.length) throw new Error('Research is empty');
   const store=createStore(data);
   let painting=false;

@@ -1,5 +1,7 @@
 import { createScenario } from './finance.js';
 
+import {profiles, profileKeys, surveyDate} from './consumption.js';
+
 export const STORAGE_KEY = 'my-little-home:budget:v1';
 export const MAX_BACKUP_BYTES = 3 * 1024 * 1024;
 
@@ -121,6 +123,9 @@ function cleanSchedule(input) {
 }
 
 const PATCH_FIELDS = {
+  offerId: val => text(val, 'предложение магазина', 180, true),
+  stock: val => quantity(val, 'начальный запас'), annual: val => quantity(val, 'годовое количество'),
+  share: val => number(val, 'личная доля', 0, 100, 2), loss: val => number(val, 'потери', 0, 99, 2),
   enabled: val => choice(val, [true, false], 'включение в бюджет'),
   owned: val => choice(val, [true, false], 'уже имеется'),
   name: val => text(val, 'название покупки', 180, true),
@@ -195,10 +200,15 @@ function cleanIncome(value) {
   };
 }
 
+function profileScenario(key) {
+  return { ...createScenario('profile-' + key, profiles[key], 'a', surveyDate), profile: key };
+}
+
 function defaultState(data) {
   return {
-    version: VERSION, activeId: 'a', theme: 'system',
+    version: VERSION, activeId: data.basket ? 'profile-everyday' : 'a', theme: 'system',
     scenarios: {
+      ...(data.basket ? Object.fromEntries(profileKeys.map(key => ['profile-' + key, profileScenario(key)])) : {}),
       a: createScenario('a', 'Бюджетно-средний', 'a', data.checkedAt),
       b: createScenario('b', 'Комфортный', 'b', data.checkedAt),
       mine: createScenario('mine', 'Мой бюджет', 'a', data.checkedAt),
@@ -234,7 +244,7 @@ export function validateSnapshot(input, data) {
     catch { throw new Error('Файл не читается как JSON.'); }
   }
   const saved = migrate(record(input, 'резервная копия'), data);
-  const researchIds = new Set(data.items.map(item => item.id));
+  const researchIds = new Set([...data.items.map(item => item.id), ...(data.basket ?? []).map(item => 'basket-' + item.id)]);
   const categoryIds = new Set(data.categories.map(category => category.id));
   const scenarios = idMap(saved.scenarios, 'сценарии', 40, value => {
     const obj = record(value, 'сценарий');
@@ -244,6 +254,7 @@ export function validateSnapshot(input, data) {
     if (categories.some(category => categoryIds.has(category.id))) invalid('код своей категории');
     return {
       id: id(obj.id, 'код сценария'), name: text(obj.name, 'название сценария', 80, true),
+      ...(obj.profile ? {profile: choice(obj.profile, profileKeys, 'профиль потребления')} : {}),
       base: choice(obj.base, ['a', 'b'], 'исходный сценарий'), settings: cleanSettings(obj.settings),
       overrides: idMap(obj.overrides, 'изменения покупок', 8500, cleanPatch), customItems, categories,
       actuals: list(obj.actuals, 'фактические покупки', 20000, cleanActual, item => item.id),
@@ -281,7 +292,7 @@ function upsert(entries, entry) {
 }
 
 export function createStore(data, options = {}) {
-  const baseItems = new Set(data.items.map(item => item.id));
+  const baseItems = new Set([...data.items.map(item => item.id), ...(data.basket ?? []).map(item => 'basket-' + item.id)]);
   const listeners = new Set();
   const history = [];
   let state = defaultState(data);
@@ -354,6 +365,15 @@ export function createStore(data, options = {}) {
     get: () => state,
     getError: () => error,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    useProfile(key) {
+      choice(key, profileKeys, 'профиль');
+      const existing = Object.values(state.scenarios).find(s => s.id === 'profile-' + key && s.profile === key);
+      if (existing) return this.setActive(existing.id);
+      if (Object.keys(state.scenarios).length >= 40) invalid('число сценариев');
+      let next = profileScenario(key);
+      if (OWN(state.scenarios, next.id)) next = { ...next, id: newId('scenario') };
+      commit({ ...state, activeId: next.id, scenarios: {...state.scenarios, [next.id]:next} });
+    },
     setActive(key) {
       if (key !== state.activeId && OWN(state.scenarios, key)) commit({ ...state, activeId: key }, false);
     },

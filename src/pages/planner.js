@@ -189,7 +189,10 @@ function openEditor(ctx, row, { mode = 'edit', regular = false } = {}) {
   const schedule = scheduleFor(ctx, row);
   const lastMonth = ctx.model.months.length - 1;
   const category = row?.categoryId || ctx.model.categories.find(entry => entry.id !== 'rent')?.id;
-  const editedPrice = row?.price;
+  const editedPrice = row?.basketSpec ? row.fullPrice : row?.price;
+  const alternatives = row?.basketSpec ? ctx.data.offers.filter(o =>
+    o.item === row.basketSpec.id && o.unit === row.offer.unit && o.pack === row.offer.pack &&
+    (o.regular ?? o.listed) != null) : [];
   const scopedMode = mode === 'schedule';
   const body = `<form class="pl-form" data-pl-editor>
     <div ${scopedMode ? 'hidden' : ''}>
@@ -197,7 +200,12 @@ function openEditor(ctx, row, { mode = 'edit', regular = false } = {}) {
       <div class="pl-field-grid">
         <label class="field">Категория${categorySelect(ctx, 'categoryId', category)}</label>
         <label class="field">Подкатегория<input name="subcategory" maxlength="80" value="${h(row?.subcategory || '')}"></label>
+        ${alternatives.length > 1 ? `<label class="field">Предложение той же фасовки<select name="offerId">${alternatives.map(o => option(o.id, [o.store, o.channel, rub(o.regular ?? o.listed), o.availability].filter(Boolean).join(' · '), row.offer.id)).join('')}</select></label>` : ''}
         ${amountField('price', 'Цена за единицу, ₽', editedPrice, { optional: true, hint: 'Уточнить' })}
+        ${row?.basketSpec ? `<label class="field">Потребность за год, упаковок / весовых единиц / услуг<input name="annual" type="number" min="0" max="100000" step="any" value="${row.annual}"></label>
+          <label class="field">Моя доля оплаты, %<input name="share" type="number" min="0" max="100" step=".01" value="${row.share}"></label>
+          ${row.basketSpec.kind !== 'event' ? `<label class="field">Запас на старте, уп.<input name="stock" type="number" min="0" max="100000" step="any" value="${row.stock}"></label>
+          <label class="field">Доля списаний, %<input name="loss" type="number" min="0" max="99" step=".01" value="${row.loss}"></label>` : ''}` : ''}
         <label class="field">Единица<input name="unit" maxlength="200" value="${h(row?.unit || 'шт.')}"></label>
         <label class="field">Тип расхода<select name="type">${Object.entries(TYPE).map(([v, t]) => option(v, t, row?.type || (regular ? 'fixed' : 'oneTime'))).join('')}</select></label>
         <label class="field">Приоритет<select name="priority">${PRIORITY.map((t, i) => option(i, `P${i} · ${t}`, row?.priority ?? 2)).join('')}</select></label>
@@ -226,6 +234,14 @@ function openEditor(ctx, row, { mode = 'edit', regular = false } = {}) {
     html: body,
     bind(container) {
       const form = container.querySelector('[data-pl-editor]');
+      form.elements.offerId?.addEventListener('change', () => {
+        const offer = alternatives.find(o => o.id === form.elements.offerId.value);
+        form.elements.price.value = offer.regular ?? offer.listed;
+        form.elements.store.value = offer.store;
+        form.elements.url.value = offer.url;
+        form.elements.name.value = offer.name;
+        form.elements.note.value = offer.note || '';
+      });
       const scheduleRegion = form.querySelector('[data-pl-schedule]');
       let scheduleChanged = creating || scopedMode;
       scheduleRegion.addEventListener('input', event => {
@@ -265,10 +281,16 @@ function openEditor(ctx, row, { mode = 'edit', regular = false } = {}) {
           enabled: fieldCheck(form, 'enabled'), owned: fieldCheck(form, 'owned'), store: fieldValue(form, 'store'),
           url: fieldValue(form, 'url'), note: fieldValue(form, 'note'),
         };
+        if (row?.basketSpec && !scopedMode) {
+          if (form.elements.offerId) patch.offerId = fieldValue(form, 'offerId');
+          for (const key of ['annual','stock','loss','share']) {
+            if (form.elements.namedItem(key)) patch[key] = Number(fieldValue(form,key));
+          }
+        }
         if (!scopedMode && !patch.name) return formError(form, 'Укажите название расхода.', form.elements.namedItem('name'));
         if (!scopedMode && fieldValue(form, 'price') && patch.price === null) return formError(form, 'Проверьте цену. Введите сумму с точностью до копеек.', form.elements.namedItem('price'));
         if (!scopedMode && patch.url && !safeUrl(patch.url)) return formError(form, 'Введите ссылку, которая начинается с https:// или http://.', form.elements.namedItem('url'));
-        if (scheduleChanged || !row?.occurrences?.length) {
+        if (scheduleChanged || (!row?.basketSpec && !row?.occurrences?.length)) {
           patch.schedule = [];
           patch.periodicity = fieldValue(form, 'periodicity');
           for (const line of scheduleRegion.querySelectorAll('[data-entry]')) {
@@ -578,9 +600,9 @@ function openDetail(ctx, row) {
   const upcoming = row.occurrences.map(entry => `<li><span>${h(dateLabel(entry.date))} · ${h(number(entry.quantity))}</span><strong class="money">${entry.price == null ? 'Уточнить' : rub(entry.planned)}</strong></li>`).join('');
   const adjustment = row.delta ? `${row.delta < 0 ? 'Экономия' : 'Перерасход'} ${rub(Math.abs(row.delta))}` : 'По плану';
   const flags = [[row.owned, 'Есть дома'], [row.enabled, 'Включено в план'], [row.actualQuantity > 0, isPurchased(row) ? 'Куплено' : 'Частично куплено']];
-  const extra = row.user ? 'Моя позиция' : (row.checkedAt ? `Цена проверена ${dateLabel(row.checkedAt)}` : 'Цена требует уточнения');
+  const extra = row.user ? 'Моя позиция' : (row.offer?.kind === 'reported' ? 'Сумма из личного бюджета' : row.checkedAt ? `Источник проверен ${dateLabel(row.checkedAt)}` : 'Цена требует уточнения');
   const locked = !canToggle(row);
-  const canTakeB = ctx.scenario.base === 'a' && !row.user && !locked && row.prices?.b !== null && row.prices?.b !== undefined
+  const canTakeB = !ctx.scenario.profile && ctx.scenario.base === 'a' && !row.user && !locked && row.prices?.b !== null && row.prices?.b !== undefined
     && (row.prices.b !== row.price || !row.enabled) && row.quantities?.b?.some(quantity => quantity > 0);
 
   ctx.openDialog({
@@ -590,8 +612,12 @@ function openDetail(ctx, row) {
       <div class="pl-detail-badges"><span class="pl-priority">P${h(row.priority)} · ${h(PRIORITY[row.priority])}</span><span class="pl-status">${h(STATUS[row.status])}</span><span class="pl-status">${h(TYPE[row.type])}</span></div>
       ${row.note ? `<p class="pl-detail-note">${h(row.note)}</p>` : ''}
       <dl class="pl-detail-prices">
-        <div><dt>Бюджетно-средняя цена</dt><dd>${row.prices?.a == null ? 'Уточнить' : rub(row.prices.a)}</dd></div>
-        <div><dt>Комфортная цена</dt><dd>${row.prices?.b == null ? 'Уточнить' : rub(row.prices.b)}</dd></div>
+        ${row.basketSpec ? `<div><dt>Полная цена покупки</dt><dd>${row.fullPrice == null ? 'Уточнить' : rub(row.fullPrice)}</dd></div>
+        <div><dt>Потребность за год</dt><dd>${h(number(row.annual))} уп. / услуг</dd></div>
+        <div><dt>Средний интервал расходования единицы</dt><dd>${row.annual > 0 ? h(number(12 / row.annual)) + ' мес.' : 'Укажите годовое количество'}</dd></div>
+        <div><dt>Место и условия цены</dt><dd>${h(row.offer.availability)}</dd></div>
+        <div><dt>Среднемесячный эквивалент с учётом доли</dt><dd>${row.priceMissing ? 'Уточнить' : rub(row.monthlyEquivalent)}</dd></div>` : `<div><dt>Бюджетно-средняя цена</dt><dd>${row.prices?.a == null ? 'Уточнить' : rub(row.prices.a)}</dd></div>
+        <div><dt>Комфортная цена</dt><dd>${row.prices?.b == null ? 'Уточнить' : rub(row.prices.b)}</dd></div>`}
         <div><dt>Цена в сценарии</dt><dd>${row.price == null ? 'Уточнить' : rub(row.price)}</dd></div>
         <div><dt>Объём / размер</dt><dd>${h(row.unit || '—')}</dd></div>
         ${row.lifetime ? `<div><dt>Срок использования</dt><dd>${h(row.lifetime)}</dd></div>` : ''}

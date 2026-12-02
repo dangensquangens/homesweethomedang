@@ -1,6 +1,8 @@
 import {dateLabel, emptyState, escapeHTML as esc, icon, number, rub} from '../ui.js';
 import {bindAnalyticsCharts, chartDonut, chartExpenseTypes, chartMonths, chartPlanFact} from './analytics.js';
 
+import {profiles} from '../consumption.js';
+
 const scenarioLabels={a:'Бюджетно-средний',b:'Комфортный',mine:'Мой бюджет'};
 
 function metric({label,value,detail,mark,hue,field}) {
@@ -45,6 +47,14 @@ export function renderHome(ctx) {
     {label:'Осталось купить',value:t.remaining,mark:'bag',hue:'lilac'},
     {label:'Прогноз остатка денег',value:t.balance,mark:'wallet',hue:'sage',detail:t.balance==null?'Укажите доход и стартовый капитал':''},
   ];
+  if (scenario.profile) {
+    details.unshift(
+      {label:'Потребление за обычный месяц',value:model.groups.consumer.monthly,mark:'bag',detail:model.groups.consumer.missing ? 'Уточните цены позиций: ' + model.groups.consumer.missing : ''},
+      {label:'Обязательные платежи за месяц',value:model.groups.mandatory.monthly,mark:'wallet'},
+      {label:'Жильё за месяц',value:model.groups.housing.monthly,mark:'home'},
+      {label:'Цель накоплений за месяц',value:model.groups.savings.monthly,mark:'shield',detail:'По доходу и ставке из настроек'}
+    );
+  }
   const next=upcoming(model);
   const html=`<section class="hero" aria-labelledby="hero-title">
     <img class="hero-image" src="./assets/hero.webp" alt="" decoding="async" fetchpriority="high">
@@ -55,7 +65,8 @@ export function renderHome(ctx) {
       <div class="hero-actions"><a href="#/budget" class="btn primary hero-button">${icon('sliders',17)} Настроить бюджет</a></div>
     </div>
   </section>
-  <div class="home-scenario"><h2>Бюджет переезда</h2><div class="tabs" aria-label="Сценарий бюджета">
+  ${ctx.data.basket ? `<section class="card stack home-block"><h2>Потребительская корзина</h2><label class="field">Профиль потребления<select data-home-profile><option value="">Выберите профиль</option>${Object.entries(profiles).map(([id,name])=>`<option value="${id}" ${scenario.profile===id?'selected':''}>${name}</option>`).join('')}</select></label><a href="#/markets">Сравнить пять корзин и цены магазинов</a></section>`:''}
+  <div class="home-scenario"><h2>Сценарии переезда</h2><div class="tabs" aria-label="Сценарий бюджета">
     ${scenarioIds.slice(0,3).map(id=>`<button type="button" data-home-scenario="${esc(id)}" aria-pressed="${scenario.id===id}">${esc(scenarioLabels[id] ?? state.scenarios[id].name)}</button>`).join('')}
     ${customActive ? `<button type="button" aria-pressed="true" data-home-scenario="${esc(scenario.id)}">${esc(scenario.name)}</button>`:''}
   </div></div>
@@ -75,6 +86,7 @@ export function renderHome(ctx) {
   <section class="grid cols-2 home-main" aria-label="План и фактические расходы">${chartPlanFact(model)}${chartExpenseTypes(model)}</section>`;
   return {html,bind(root){
     root.querySelectorAll('[data-home-scenario]').forEach(button=>button.addEventListener('click',()=>store.setActive(button.dataset.homeScenario)));
+    root.querySelector('[data-home-profile]')?.addEventListener('change',e=>{if(e.target.value) store.useProfile(e.target.value);});
     bindAnalyticsCharts(root);
   }};
 }
